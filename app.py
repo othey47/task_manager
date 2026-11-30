@@ -79,17 +79,24 @@ def valid_priority(priority):
 # --- Core function:
 # Define the main route (homepage) of the application
 @app.route('/')
-def main():
+def main(): 
+
+    # Open a connection to the SQLite database.
+    connect = database.get_db_connection()
 
     # Count the total number of tasks in the list
-    total = len(tasks)
+    total = connect.execute("""
+        SELECT COUNT(*) FROM tasks
+    """).fetchone()[0]
 
-    # Get the number of pending and completed tasks
-    values = count_status(tasks)
-
-    # Unpack the returned tuple into two variables
     # The first value is pending tasks, and the second is completed tasks
-    pending ,completed = values
+    pending = connect.execute("""
+        SELECT COUNT(*) FROM tasks WHERE completed=0
+    """).fetchone()[0]
+
+    completed = connect.execute("""
+        SELECT COUNT(*) FROM tasks WHERE completed=1
+    """).fetchone()[0]
 
     return render_template(
         "index.html", 
@@ -204,11 +211,15 @@ def edit_tasks():
     # Open a connection to the SQLite database.
     connect = database.get_db_connection()
     
-    # Get the task ID from the URL query parameter
-    id = int(request.args.get('id'))
+    # Get the task ID from the URL query parameter.
+    # Handle missing or invalid IDs.
+    try:
+        task_id = int(request.args.get('id'))
+    except (TypeError, ValueError):
+        return "Invalid task ID", 400
 
     # Retrieve the task matching the ID.
-    task = connect.execute(" SELECT * FROM tasks WHERE id = ? ", (id,)).fetchone()    
+    task = connect.execute(" SELECT * FROM tasks WHERE id = ? ", (task_id,)).fetchone()    
 
     # Check whether the task exists.
     if task is None:
@@ -218,8 +229,7 @@ def edit_tasks():
     # Check whether the user submitted the edit form
     if request.method == 'POST':
                 
-        # Get the submitted values from the form
-                
+        # Get the submitted values from the form          
         new_title = request.form.get('title', '').strip()
         new_description = request.form.get('description', '').strip()
         new_priority = request.form.get('priority')
@@ -235,7 +245,8 @@ def edit_tasks():
                 return render_template(
                     'edit.html',
                     task=task,
-                    id=id,                        priorities=priorities,
+                    id=id,
+                    priorities=priorities,
                     error=message,
                     new_title=new_title,
                     new_description=new_description,
@@ -243,7 +254,6 @@ def edit_tasks():
                 )
 
         # 2. Validate the description only if a new description was submitted
-        # An empty description means the existing description stays unchanged
         if new_description:
             result, message = valid_description(new_description)
 
@@ -279,17 +289,18 @@ def edit_tasks():
                     new_description=new_description,
                     selected_priority=new_priority
                 )
-
+            
+        # Keep the existing title and priority if no new values were submitted.
         title = new_title if new_title else task['title']
-        description = new_description if new_description else task['description']
-        prioritiy = new_priority if new_priority else task['priority']
+        description = new_description
+        priority = new_priority if new_priority else task['priority']
 
         # Update the task in the database:
         connect.execute("""
             UPDATE tasks
             SET title=?, description=?, priority=?
             WHERE id=?
-        """, (title, description, prioritiy, id))
+        """, (title, description, priority, id))
         # Save the changes:
         connect.commit()
         # Close the database connection:
@@ -312,19 +323,28 @@ def edit_tasks():
 @app.route('/delete_tasks', methods=['POST'])
 def delete_tasks():
 
+    # Open a connection to the SQLite database.
+    connect = database.get_db_connection()
+
     # Get the task ID from the submitted form
     task_id = request.form.get('id', type=int)
-
-    # Reject a missing or invalid ID
     if task_id is None:
-        abort(400)
+        connect.close()
+        return "Invalid task ID", 400
 
     # Find and delete the matching task
-    for task in tasks:
-        if task['id'] == task_id:
-            tasks.remove(task)
-            break
+    cursor = connect.execute("DELETE FROM tasks WHERE id=?", (id,))
 
+    if cursor.rowcount == 0:
+        connect.close()
+        return "Task not found", 404
+        
+
+    # Save all changes:
+    connect.commit()
+
+    # Close the connection:
+    connect.close()
     # Return to the task list
     return redirect(url_for('view_tasks'))
 
@@ -335,26 +355,42 @@ def delete_tasks():
 @app.route('/check_tasks', methods=['POST'])
 def status():
 
-    # Get the task ID submitted through the form.
-    # Convert the ID from a string to an integer.
-    id = int(request.form.get('id'))
+    # Open a connection to the SQLite database.
+    connect = database.get_db_connection()
 
-    # Loop through the tasks to find the one matching the submitted ID.
-    for task in tasks:
+    # Get the task ID from the submitted form
+    task_id = request.form.get('id', type=int)
 
-        # Check whether the current task's ID matches the submitted ID.
-        if task['id'] == id:
+    # Check whether the ID is valid.
+    if task_id is None:
+        connect.close()
+        return "Invalid task ID", 400
+    
+    # Retrieve the current status of the task.
+    status = connect.execute("""
+        SELECT completed  FROM tasks WHERE id=?
+    """, (task_id,)).fetchone()
 
-            # Check whether the task is currently completed.
-            if task['status'] == "completed":
+    # Check whether the task exists.
+    if status is None:
+        connect.close()
+        return "Task not found", 404
+    
+    # Toggle the task status (0 -> 1, 1 -> 0):
+    completed = 1 - status['completed']
 
-                # If completed, change its status back to pending.
-                task.update({"status": 'pending'})
+    # Update the task's status in the database.
+    connect.execute("""
+        UPDATE tasks
+        SET completed=?
+        WHERE id=? 
+    """, (completed, task_id))
 
-            else:
+    # Save the chnages :
+    connect.commit()
 
-                # Otherwise, mark the task as completed.
-                task.update({'status': "completed"})
+    # close the database connections:
+    connect.close()
 
     # Redirect the user to the task list after changing the status.
     return redirect(url_for('view_tasks'))
